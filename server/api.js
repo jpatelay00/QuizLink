@@ -765,6 +765,34 @@ export function createApp(database = openDatabase(), quizGenerator = generateQui
       total: questions.length });
   });
 
+  // Admin dashboard statistics
+  app.get("/api/admin/dashboard", auth.requireAdmin, (_req, res) => {
+    const stats = database.prepare(`
+      SELECT
+        (SELECT COUNT(*) FROM users) AS totalUsers,
+        (SELECT COUNT(*) FROM users
+          WHERE account_status = 'active') AS activeUsers,
+        (SELECT COUNT(*) FROM users
+          WHERE account_status = 'suspended') AS suspendedUsers,
+        (SELECT COUNT(*) FROM users
+          WHERE role = 'admin') AS totalAdmins,
+        (SELECT COUNT(*) FROM quizzes) AS totalQuizzes,
+        (SELECT COUNT(*) FROM study_sets) AS totalStudySets,
+        (SELECT COUNT(*) FROM study_sets
+          WHERE visibility = 'public') AS publicStudySets,
+        (SELECT COUNT(*) FROM study_sets
+          WHERE visibility = 'private') AS privateStudySets,
+        (SELECT COUNT(*) FROM quiz_attempts
+          WHERE completed_at IS NOT NULL) AS completedAttempts,
+        (SELECT COUNT(*) FROM question_bookmarks) AS savedQuestions,
+        (SELECT COUNT(*) FROM study_set_comments) AS totalComments,
+        (SELECT COUNT(*) FROM study_set_comments
+          WHERE status = 'hidden') AS hiddenComments
+    `).get();
+
+    res.json({ stats });
+  });
+
   app.get("/api/admin/users", auth.requireAdmin, (_req, res) => {
     const users = database.prepare(`
       SELECT user_id AS userId,email,display_name AS displayName,role,

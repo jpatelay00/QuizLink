@@ -270,3 +270,62 @@ input:not([type=file]), select, textarea { border-color: #aebbc8; background: va
   .flow-steps { gap: 6px; }
   .flow-steps li { gap: 3px; }
 }
+
+
+/* Admin Dashboard */
+
+.admin-dashboard {
+  margin-bottom: 24px;
+}
+
+.admin-dashboard-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+}
+
+.admin-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+  gap: 16px;
+}
+
+.admin-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #f8fafc;
+}
+
+.admin-stat span {
+  color: #64748b;
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+
+.admin-stat strong {
+  color: #1e293b;
+  font-size: 1.9rem;
+  font-weight: 700;
+}
+
+@media (max-width: 480px) {
+  .admin-stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .admin-stat {
+    padding: 14px;
+  }
+
+  .admin-stat strong {
+    font-size: 1.5rem;
+  }
+}

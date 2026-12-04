@@ -78,6 +78,9 @@ function App() {
   const [profileForm, setProfileForm] = useState({ displayName: "", bio: "" });
   const [passwordForm, setPasswordForm] = useState({ currentPassword: "", newPassword: "" });
   const [adminUsers, setAdminUsers] = useState([]);
+  const [adminStats, setAdminStats] = useState(null);
+  const [adminSearch, setAdminSearch] = useState("");
+  const [adminLoading, setAdminLoading] = useState(false);
   const [studySets, setStudySets] = useState([]);
   const [searchTerm, setSearchTerm] = useState("");
   const [searchResults, setSearchResults] = useState([]);
@@ -124,9 +127,7 @@ function App() {
     setView(nextView);
     setError("");
     setMessage("");
-    if (nextView === "admin") {
-      api("/api/admin/users").then((data) => setAdminUsers(data.users)).catch((err) => setError(err.message));
-    }
+    if (nextView === "admin") refreshAdminDashboard();
     if (nextView === "sets") refreshSets();
     if (nextView === "bookmarks") refreshBookmarks();
     if (nextView === "saved-quizzes") refreshSavedQuizzes();
@@ -360,6 +361,9 @@ function App() {
       setStudySets([]);
       setSelectedSet(null);
       setBookmarks([]);
+      setAdminStats(null);
+      setAdminUsers([]);
+      setAdminSearch("");
       setSavedQuizzes([]);
       setQuizSearch("");
       setView("quiz");
@@ -567,6 +571,27 @@ function App() {
     }
   }
 
+  async function refreshAdminDashboard() {
+    setAdminLoading(true);
+    setError("");
+
+    try {
+      const [dashboard, accounts] = await Promise.all([
+        api("/api/admin/dashboard"),
+        api("/api/admin/users")
+      ]);
+
+      setAdminStats(dashboard.stats);
+      setAdminUsers(accounts.users);
+    } catch (err) {
+      setAdminStats(null);
+      setAdminUsers([]);
+      setError(err.message);
+    } finally {
+      setAdminLoading(false);
+    }
+  }
+
   async function updateAdminUser(changedUser) {
     setError("");
     try {
@@ -575,8 +600,7 @@ function App() {
         body: { role: changedUser.role, accountStatus: changedUser.accountStatus },
         csrfToken,
       });
-      const data = await api("/api/admin/users");
-      setAdminUsers(data.users);
+      await refreshAdminDashboard();
       setMessage("User updated.");
     } catch (err) {
       setError(err.message);
@@ -1059,8 +1083,70 @@ function App() {
                   <label>New password<input type="password" value={passwordForm.newPassword} onChange={(event) => setPasswordForm({ ...passwordForm, newPassword: event.target.value })} minLength="8" required /></label>
                   <button>Change password</button></form></section></div>}
 
-              {view === "admin" && user.role === "admin" && <section className="card"><h1>User management</h1>
-                {adminUsers.map((account) => <div className="admin-row" key={account.userId}>
+              {view === "admin" && user.role === "admin" && (
+                <section className="card admin-dashboard">
+                  <div className="admin-dashboard-header">
+                    <div>
+                      <h1>Admin Dashboard</h1>
+                      <p>Monitor and manage QuizLink.</p>
+                    </div>
+                    <button
+                      className="quiet"
+                      disabled={adminLoading}
+                      onClick={refreshAdminDashboard}
+                    >
+                      Refresh
+                    </button>
+                  </div>
+
+                  {adminLoading ? (
+                    <p>Loading dashboard...</p>
+                  ) : adminStats ? (
+                    <div className="admin-stats-grid">
+                      {[
+                        ["Total users", adminStats.totalUsers],
+                        ["Active users", adminStats.activeUsers],
+                        ["Suspended users", adminStats.suspendedUsers],
+                        ["Administrators", adminStats.totalAdmins],
+                        ["Total quizzes", adminStats.totalQuizzes],
+                        ["Study sets", adminStats.totalStudySets],
+                        ["Public study sets", adminStats.publicStudySets],
+                        ["Private study sets", adminStats.privateStudySets],
+                        ["Completed attempts", adminStats.completedAttempts],
+                        ["Saved questions", adminStats.savedQuestions],
+                        ["Total comments", adminStats.totalComments],
+                        ["Hidden comments", adminStats.hiddenComments]
+                      ].map(([label, value]) => (
+                        <article className="admin-stat" key={label}>
+                          <span>{label}</span>
+                          <strong>{value.toLocaleString()}</strong>
+                        </article>
+                      ))}
+                    </div>
+                  ) : (
+                    <p>Dashboard statistics are unavailable.</p>
+                  )}
+                </section>
+              )}
+
+              {view === "admin" && user.role === "admin" && <section className="card">
+                <h2>User Management</h2>
+                <p>Manage user roles and account access.</p>
+
+                <label>
+                  Search users
+                  <input
+                    type="search"
+                    placeholder="Search by name or email..."
+                    value={adminSearch}
+                    onChange={(event) => setAdminSearch(event.target.value)}
+                  />
+                </label>
+                {adminUsers.filter((account) =>
+                  `${account.displayName} ${account.email}`
+                    .toLowerCase()
+                    .includes(adminSearch.trim().toLowerCase())
+                ).map((account) => <div className="admin-row" key={account.userId}>
                   <div><strong>{account.displayName}</strong><p>{account.email}</p></div>
                   <select aria-label={`Role for ${account.email}`} value={account.role} onChange={(event) => setAdminUsers(adminUsers.map((item) => item.userId === account.userId ? { ...item, role: event.target.value } : item))}>
                     <option value="student">Student</option><option value="admin">Admin</option></select>
