@@ -11,7 +11,9 @@ const validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const clientDist = join(dirname(fileURLToPath(import.meta.url)), "..", "client", "dist");
 const quizAccess = `(z.owner_id = ? OR EXISTS (
   SELECT 1 FROM study_sets s
-  WHERE s.study_set_id = z.study_set_id AND s.owner_id = z.owner_id AND s.visibility = 'public'
+  WHERE s.study_set_id = z.study_set_id AND s.owner_id = z.owner_id
+    AND s.visibility = 'public'
+    AND s.moderation_status = 'visible'
 ))`;
 
 export function createApp(database = openDatabase(), quizGenerator = generateQuizData, hintGenerator = generateQuestionHint) {
@@ -356,12 +358,15 @@ export function createApp(database = openDatabase(), quizGenerator = generateQui
   app.get("/api/study-sets", auth.requireAuth, (req, res) => {
     const sets = database.prepare(`
       SELECT s.study_set_id AS studySetId, s.owner_id AS ownerId, s.title, s.description,
-             s.topic, s.subject, s.visibility, s.created_at AS createdAt,
+             s.topic, s.subject, s.visibility, s.moderation_status AS moderationStatus, s.created_at AS createdAt,
              u.display_name AS ownerName,
              EXISTS(SELECT 1 FROM favorite_study_sets f WHERE f.study_set_id=s.study_set_id AND f.user_id=?) AS isFavorite,
              (SELECT COUNT(*) FROM flashcards c WHERE c.study_set_id=s.study_set_id) AS cardCount
       FROM study_sets s JOIN users u ON u.user_id=s.owner_id
-      WHERE s.owner_id=? OR s.visibility='public'
+      WHERE s.owner_id=? OR (
+        s.visibility='public'
+        AND s.moderation_status='visible'
+      )
       ORDER BY s.created_at DESC, s.study_set_id DESC
     `).all(req.user.userId, req.user.userId);
     res.json({ sets });
@@ -412,6 +417,7 @@ export function createApp(database = openDatabase(), quizGenerator = generateQui
       FROM study_sets s
       JOIN users u ON u.user_id = s.owner_id
       WHERE s.visibility = 'public'
+        AND s.moderation_status = 'visible'
         AND (
           s.title LIKE ? ESCAPE '\\'
           OR s.topic LIKE ? ESCAPE '\\'
@@ -431,9 +437,12 @@ export function createApp(database = openDatabase(), quizGenerator = generateQui
     if (!Number.isSafeInteger(studySetId) || studySetId <= 0) return res.status(400).json({ error: "Invalid study set." });
     const set = database.prepare(`
       SELECT s.study_set_id AS studySetId, s.owner_id AS ownerId, s.title, s.description,
-             s.topic, s.subject, s.visibility, u.display_name AS ownerName
+             s.topic, s.subject, s.visibility, s.moderation_status AS moderationStatus, u.display_name AS ownerName
       FROM study_sets s JOIN users u ON u.user_id=s.owner_id
-      WHERE s.study_set_id=? AND (s.owner_id=? OR s.visibility='public')
+      WHERE s.study_set_id=? AND (s.owner_id=? OR (
+        s.visibility='public'
+        AND s.moderation_status='visible'
+      ))
     `).get(studySetId, req.user.userId);
     if (!set) return res.status(404).json({ error: "Study set not found." });
     const cards = database.prepare(`
@@ -475,6 +484,7 @@ export function createApp(database = openDatabase(), quizGenerator = generateQui
       FROM study_sets
       WHERE study_set_id = ?
         AND visibility = 'public'
+        AND moderation_status = 'visible'
     `).get(studySetId);
 
     if (!set) {
@@ -526,6 +536,7 @@ export function createApp(database = openDatabase(), quizGenerator = generateQui
       FROM study_sets
       WHERE study_set_id = ?
         AND visibility = 'public'
+        AND moderation_status = 'visible'
     `).get(studySetId);
 
     if (!set) {
@@ -583,7 +594,7 @@ export function createApp(database = openDatabase(), quizGenerator = generateQui
   app.put("/api/study-sets/:id/favorite", auth.requireCsrf, (req, res) => {
     const studySetId = Number(req.params.id);
     if (!Number.isSafeInteger(studySetId) || studySetId <= 0) return res.status(400).json({ error: "Invalid study set." });
-    const set = database.prepare("SELECT 1 FROM study_sets WHERE study_set_id=? AND (owner_id=? OR visibility='public')")
+    const set = database.prepare("SELECT 1 FROM study_sets WHERE study_set_id=? AND (owner_id=? OR (visibility='public' AND moderation_status='visible'))")
       .get(studySetId, req.user.userId);
     if (!set) return res.status(404).json({ error: "Study set not found." });
     database.prepare("INSERT OR IGNORE INTO favorite_study_sets(user_id,study_set_id) VALUES (?,?)")
@@ -766,6 +777,87 @@ export function createApp(database = openDatabase(), quizGenerator = generateQui
   });
 
   // Admin dashboard statistics
+  // Administrator study set management
+  app.get("/api/admin/study-sets", auth.requireAdmin, (_req, res) => {
+    const sets = database.prepare(`
+      SELECT
+        s.study_set_id AS studySetId,
+        s.title,
+        s.visibility,
+        s.moderation_status AS moderationStatus,
+        s.created_at AS createdAt,
+        u.display_name AS ownerName,
+        (SELECT COUNT(*) FROM quizzes z
+          WHERE z.study_set_id = s.study_set_id) AS quizCount,
+        (SELECT COUNT(*) FROM flashcards f
+          WHERE f.study_set_id = s.study_set_id) AS cardCount,
+        (SELECT COUNT(*) FROM study_set_comments c
+          WHERE c.study_set_id = s.study_set_id) AS commentCount
+      FROM study_sets s
+      JOIN users u ON u.user_id = s.owner_id
+      WHERE s.visibility = 'public'
+        OR s.moderation_status = 'hidden'
+      ORDER BY s.created_at DESC, s.study_set_id DESC
+    `).all();
+
+    res.json({ sets });
+  });
+
+  // Hide or restore a study set
+  app.patch("/api/admin/study-sets/:id",
+    auth.requireAdmin, auth.requireCsrf, (req, res) => {
+
+    const studySetId = Number(req.params.id);
+    const status = req.body?.status;
+
+    if (!Number.isSafeInteger(studySetId) ||
+        studySetId <= 0 ||
+        !["visible", "hidden"].includes(status)) {
+      return res.status(400).json({
+        error: "Invalid study set or moderation status."
+      });
+    }
+
+    const result = database.prepare(`
+      UPDATE study_sets
+      SET moderation_status = ?,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE study_set_id = ?
+        AND (visibility = 'public'
+          OR moderation_status = 'hidden')
+    `).run(status, studySetId);
+
+    if (!result.changes) {
+      return res.status(404).json({
+        error: "Study set not found."
+      });
+    }
+
+    res.json({ status });
+  });
+
+  // Centralized comment moderation
+  app.get("/api/admin/comments", auth.requireAdmin, (_req, res) => {
+    const comments = database.prepare(`
+      SELECT
+        c.comment_id AS commentId,
+        c.study_set_id AS studySetId,
+        c.body,
+        c.status,
+        c.created_at AS createdAt,
+        s.title AS studySetTitle,
+        s.moderation_status AS studySetStatus,
+        u.display_name AS authorName
+      FROM study_set_comments c
+      JOIN study_sets s ON s.study_set_id = c.study_set_id
+      JOIN users u ON u.user_id = c.author_id
+      WHERE s.visibility = 'public'
+      ORDER BY c.created_at DESC, c.comment_id DESC
+    `).all();
+
+    res.json({ comments });
+  });
+
   app.get("/api/admin/dashboard", auth.requireAdmin, (_req, res) => {
     const stats = database.prepare(`
       SELECT
@@ -779,7 +871,10 @@ export function createApp(database = openDatabase(), quizGenerator = generateQui
         (SELECT COUNT(*) FROM quizzes) AS totalQuizzes,
         (SELECT COUNT(*) FROM study_sets) AS totalStudySets,
         (SELECT COUNT(*) FROM study_sets
-          WHERE visibility = 'public') AS publicStudySets,
+          WHERE visibility = 'public'
+            AND moderation_status = 'visible') AS publicStudySets,
+        (SELECT COUNT(*) FROM study_sets
+          WHERE moderation_status = 'hidden') AS hiddenStudySets,
         (SELECT COUNT(*) FROM study_sets
           WHERE visibility = 'private') AS privateStudySets,
         (SELECT COUNT(*) FROM quiz_attempts

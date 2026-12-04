@@ -81,6 +81,12 @@ function App() {
   const [adminStats, setAdminStats] = useState(null);
   const [adminSearch, setAdminSearch] = useState("");
   const [adminLoading, setAdminLoading] = useState(false);
+  const [adminTab, setAdminTab] = useState("overview");
+  const [adminSets, setAdminSets] = useState([]);
+  const [adminComments, setAdminComments] = useState([]);
+  const [contentSearch, setContentSearch] = useState("");
+  const [moderationFilter, setModerationFilter] = useState("all");
+  const [moderating, setModerating] = useState(false);
   const [studySets, setStudySets] = useState([]);
   const [searchTerm, setSearchTerm] = useState("");
   const [searchResults, setSearchResults] = useState([]);
@@ -364,6 +370,11 @@ function App() {
       setAdminStats(null);
       setAdminUsers([]);
       setAdminSearch("");
+      setAdminSets([]);
+      setAdminComments([]);
+      setAdminTab("overview");
+      setContentSearch("");
+      setModerationFilter("all");
       setSavedQuizzes([]);
       setQuizSearch("");
       setView("quiz");
@@ -576,19 +587,86 @@ function App() {
     setError("");
 
     try {
-      const [dashboard, accounts] = await Promise.all([
+      const [dashboard, accounts, sets, comments] = await Promise.all([
         api("/api/admin/dashboard"),
-        api("/api/admin/users")
+        api("/api/admin/users"),
+        api("/api/admin/study-sets"),
+        api("/api/admin/comments")
       ]);
+
+      setAdminSets(sets.sets);
+      setAdminComments(comments.comments);
 
       setAdminStats(dashboard.stats);
       setAdminUsers(accounts.users);
     } catch (err) {
       setAdminStats(null);
       setAdminUsers([]);
+      setAdminSets([]);
+      setAdminComments([]);
       setError(err.message);
     } finally {
       setAdminLoading(false);
+    }
+  }
+
+  function changeAdminTab(tab) {
+    setAdminTab(tab);
+    setContentSearch("");
+    setModerationFilter("all");
+    setError("");
+    setMessage("");
+  }
+
+  async function moderateStudySet(studySetId, status) {
+    setModerating(true);
+    setError("");
+    setMessage("");
+
+    try {
+      await api(`/api/admin/study-sets/${studySetId}`, {
+        method: "PATCH",
+        body: { status },
+        csrfToken
+      });
+
+      await refreshAdminDashboard();
+
+      setMessage(
+        status === "hidden"
+          ? "Study set hidden successfully."
+          : "Study set restored successfully."
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setModerating(false);
+    }
+  }
+
+  async function moderateAdminComment(studySetId, commentId, status) {
+    setModerating(true);
+    setError("");
+    setMessage("");
+
+    try {
+      await api(`/api/study-sets/${studySetId}/comments/${commentId}`, {
+        method: "PATCH",
+        body: { status },
+        csrfToken
+      });
+
+      await refreshAdminDashboard();
+
+      setMessage(
+        status === "hidden"
+          ? "Comment hidden successfully."
+          : "Comment restored successfully."
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setModerating(false);
     }
   }
 
@@ -1084,6 +1162,32 @@ function App() {
                   <button>Change password</button></form></section></div>}
 
               {view === "admin" && user.role === "admin" && (
+                <section className="card admin-navigation">
+                  <h1>Administration</h1>
+                  <p>Manage QuizLink users and public content.</p>
+
+                  <div className="admin-tabs">
+                    {[
+                      ["overview", "Overview"],
+                      ["users", "Users"],
+                      ["sets", "Study Sets"],
+                      ["comments", "Comments"]
+                    ].map(([key, label]) => (
+                      <button
+                        key={key}
+                        disabled={adminLoading || moderating}
+                        aria-pressed={adminTab === key}
+                        onClick={() => changeAdminTab(key)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {view === "admin" && user.role === "admin"
+                && adminTab === "overview" && (
                 <section className="card admin-dashboard">
                   <div className="admin-dashboard-header">
                     <div>
@@ -1112,6 +1216,7 @@ function App() {
                         ["Study sets", adminStats.totalStudySets],
                         ["Public study sets", adminStats.publicStudySets],
                         ["Private study sets", adminStats.privateStudySets],
+                        ["Hidden study sets", adminStats.hiddenStudySets],
                         ["Completed attempts", adminStats.completedAttempts],
                         ["Saved questions", adminStats.savedQuestions],
                         ["Total comments", adminStats.totalComments],
@@ -1129,7 +1234,191 @@ function App() {
                 </section>
               )}
 
-              {view === "admin" && user.role === "admin" && <section className="card">
+              {view === "admin" && user.role === "admin"
+                && adminTab === "sets" && (
+                <section className="card">
+                  <h2>Study Set Management</h2>
+                  <p>Review, hide and restore public study sets.</p>
+
+                  <div className="admin-filters">
+                    <label>
+                      Search study sets
+                      <input
+                        type="search"
+                        placeholder="Search by title or owner..."
+                        value={contentSearch}
+                        onChange={(event) =>
+                          setContentSearch(event.target.value)}
+                      />
+                    </label>
+
+                    <label>
+                      Moderation status
+                      <select
+                        value={moderationFilter}
+                        onChange={(event) =>
+                          setModerationFilter(event.target.value)}
+                      >
+                        <option value="all">All statuses</option>
+                        <option value="visible">Visible</option>
+                        <option value="hidden">Hidden</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  {adminLoading && <p>Loading study sets...</p>}
+
+                  {!adminLoading && adminSets.filter((set) =>
+                    `${set.title} ${set.ownerName}`
+                      .toLowerCase()
+                      .includes(contentSearch.trim().toLowerCase()) &&
+                    (moderationFilter === "all" ||
+                      set.moderationStatus === moderationFilter)
+                  ).map((set) => (
+                    <article
+                      className="moderation-card"
+                      key={set.studySetId}
+                    >
+                      <div className="moderation-heading">
+                        <div>
+                          <h3>{set.title}</h3>
+                          <p>Created by {set.ownerName}</p>
+                        </div>
+
+                        <span className={
+                          `moderation-badge ${set.moderationStatus}`
+                        }>
+                          {set.moderationStatus}
+                        </span>
+                      </div>
+
+                      <p>
+                        Visibility: {set.visibility}
+                        {" · "}{set.quizCount} quizzes
+                        {" · "}{set.cardCount} flashcards
+                        {" · "}{set.commentCount} comments
+                      </p>
+
+                      <div className="set-actions">
+                        <button
+                          disabled={moderating || adminLoading}
+                          onClick={() => moderateStudySet(
+                            set.studySetId,
+                            set.moderationStatus === "hidden"
+                              ? "visible"
+                              : "hidden"
+                          )}
+                        >
+                          {set.moderationStatus === "hidden"
+                            ? "Restore Study Set"
+                            : "Hide Study Set"}
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+
+                  {!adminLoading && !adminSets.some((set) =>
+                    `${set.title} ${set.ownerName}`
+                      .toLowerCase()
+                      .includes(contentSearch.trim().toLowerCase()) &&
+                    (moderationFilter === "all" ||
+                      set.moderationStatus === moderationFilter)
+                  ) && <p>No matching study sets found.</p>}
+                </section>
+              )}
+
+              {view === "admin" && user.role === "admin"
+                && adminTab === "comments" && (
+                <section className="card">
+                  <h2>Comment Moderation</h2>
+                  <p>Manage comments from public study sets.</p>
+
+                  <div className="admin-filters">
+                    <label>
+                      Search comments
+                      <input
+                        type="search"
+                        placeholder="Search content, author or study set..."
+                        value={contentSearch}
+                        onChange={(event) =>
+                          setContentSearch(event.target.value)}
+                      />
+                    </label>
+
+                    <label>
+                      Moderation status
+                      <select
+                        value={moderationFilter}
+                        onChange={(event) =>
+                          setModerationFilter(event.target.value)}
+                      >
+                        <option value="all">All statuses</option>
+                        <option value="visible">Visible</option>
+                        <option value="hidden">Hidden</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  {adminLoading && <p>Loading comments...</p>}
+
+                  {!adminLoading && adminComments.filter((comment) =>
+                    `${comment.body} ${comment.authorName} ${comment.studySetTitle}`
+                      .toLowerCase()
+                      .includes(contentSearch.trim().toLowerCase()) &&
+                    (moderationFilter === "all" ||
+                      comment.status === moderationFilter)
+                  ).map((comment) => (
+                    <article
+                      className="moderation-card"
+                      key={comment.commentId}
+                    >
+                      <div className="moderation-heading">
+                        <div>
+                          <h3>{comment.authorName}</h3>
+                          <p>Study set: {comment.studySetTitle}</p>
+                        </div>
+
+                        <span className={
+                          `moderation-badge ${comment.status}`
+                        }>
+                          {comment.status}
+                        </span>
+                      </div>
+
+                      <p className="moderation-body">{comment.body}</p>
+                      <p>{comment.createdAt}</p>
+
+                      <div className="set-actions">
+                        <button
+                          disabled={moderating || adminLoading}
+                          onClick={() => moderateAdminComment(
+                            comment.studySetId,
+                            comment.commentId,
+                            comment.status === "hidden"
+                              ? "visible"
+                              : "hidden"
+                          )}
+                        >
+                          {comment.status === "hidden"
+                            ? "Restore Comment"
+                            : "Hide Comment"}
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+
+                  {!adminLoading && !adminComments.some((comment) =>
+                    `${comment.body} ${comment.authorName} ${comment.studySetTitle}`
+                      .toLowerCase()
+                      .includes(contentSearch.trim().toLowerCase()) &&
+                    (moderationFilter === "all" ||
+                      comment.status === moderationFilter)
+                  ) && <p>No matching comments found.</p>}
+                </section>
+              )}
+
+              {view === "admin" && user.role === "admin"
+                && adminTab === "users" && <section className="card">
                 <h2>User Management</h2>
                 <p>Manage user roles and account access.</p>
 
