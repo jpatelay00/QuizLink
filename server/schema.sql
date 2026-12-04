@@ -148,3 +148,18 @@ CREATE INDEX IF NOT EXISTS study_sets_public_search
 ON study_sets(visibility, title, topic, subject);
 CREATE INDEX IF NOT EXISTS study_sets_owner ON study_sets(owner_id);
 CREATE INDEX IF NOT EXISTS quiz_attempts_user ON quiz_attempts(user_id, completed_at);
+
+
+CREATE TABLE IF NOT EXISTS admin_audit_logs (
+    audit_id INTEGER PRIMARY KEY,
+    admin_id INTEGER NOT NULL REFERENCES users(user_id),
+    action TEXT NOT NULL,
+    target_type TEXT NOT NULL,
+    target_id INTEGER NOT NULL,
+    previous_value TEXT,
+    new_value TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS admin_audit_logs_created
+ON admin_audit_logs(created_at DESC, audit_id DESC);

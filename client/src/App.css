@@ -418,3 +418,44 @@ input:not([type=file]), select, textarea { border-color: #aebbc8; background: va
     flex: 1 1 auto;
   }
 }
+
+
+/* Administrative audit logs */
+
+.audit-date {
+  color: #64748b;
+  font-size: 0.8rem;
+}
+
+.audit-values {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 16px;
+}
+
+.audit-values > div {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 14px;
+}
+
+.audit-values strong {
+  color: #334155;
+  font-size: 0.85rem;
+}
+
+.audit-values pre {
+  color: #475569;
+  font-size: 0.8rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin-bottom: 0;
+}
+
+@media (max-width: 600px) {
+  .audit-values {
+    grid-template-columns: 1fr;
+  }
+}

@@ -19,6 +19,24 @@ const quizAccess = `(z.owner_id = ? OR EXISTS (
 export function createApp(database = openDatabase(), quizGenerator = generateQuizData, hintGenerator = generateQuestionHint) {
   const app = express();
   const auth = createAuth(database);
+
+  function recordAudit(adminId, action, targetType,
+    targetId, previousValue, newValue) {
+
+    database.prepare(`
+      INSERT INTO admin_audit_logs (
+        admin_id, action, target_type, target_id,
+        previous_value, new_value
+      ) VALUES (?, ?, ?, ?, ?, ?)
+    `).run(
+      adminId,
+      action,
+      targetType,
+      targetId,
+      JSON.stringify(previousValue),
+      JSON.stringify(newValue)
+    );
+  }
   app.disable("x-powered-by");
   app.use(express.json({ limit: "100kb" }));
   app.use((_req, res, next) => {
@@ -566,12 +584,42 @@ export function createApp(database = openDatabase(), quizGenerator = generateQui
         !["visible", "hidden"].includes(status)) {
       return res.status(400).json({ error: "Invalid comment or visibility." });
     }
-    const result = database.prepare(`
-      UPDATE study_set_comments SET status=?
-      WHERE comment_id=? AND study_set_id=?
-        AND EXISTS (SELECT 1 FROM study_sets WHERE study_set_id=? AND visibility='public')
-    `).run(status, commentId, studySetId, studySetId);
-    if (!result.changes) return res.status(404).json({ error: "Public comment not found." });
+    const previous = database.prepare(`
+      SELECT c.status
+      FROM study_set_comments c
+      JOIN study_sets s
+        ON s.study_set_id = c.study_set_id
+      WHERE c.comment_id = ?
+        AND c.study_set_id = ?
+        AND s.visibility = 'public'
+    `).get(commentId, studySetId);
+
+    if (!previous) {
+      return res.status(404).json({
+        error: "Public comment not found."
+      });
+    }
+
+    transaction(database, () => {
+      if (previous.status !== status) {
+        database.prepare(`
+          UPDATE study_set_comments SET status=?
+          WHERE comment_id=? AND study_set_id=?
+        `).run(status, commentId, studySetId);
+
+        recordAudit(
+          req.user.userId,
+          status === "hidden"
+            ? "COMMENT_HIDDEN"
+            : "COMMENT_RESTORED",
+          "comment",
+          commentId,
+          previous,
+          { status }
+        );
+      }
+    });
+
     res.json({ status });
   });
 
@@ -818,20 +866,41 @@ export function createApp(database = openDatabase(), quizGenerator = generateQui
       });
     }
 
-    const result = database.prepare(`
-      UPDATE study_sets
-      SET moderation_status = ?,
-          updated_at = CURRENT_TIMESTAMP
+    const previous = database.prepare(`
+      SELECT moderation_status AS status
+      FROM study_sets
       WHERE study_set_id = ?
         AND (visibility = 'public'
           OR moderation_status = 'hidden')
-    `).run(status, studySetId);
+    `).get(studySetId);
 
-    if (!result.changes) {
+    if (!previous) {
       return res.status(404).json({
         error: "Study set not found."
       });
     }
+
+    transaction(database, () => {
+      if (previous.status !== status) {
+        database.prepare(`
+          UPDATE study_sets
+          SET moderation_status = ?,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE study_set_id = ?
+        `).run(status, studySetId);
+
+        recordAudit(
+          req.user.userId,
+          status === "hidden"
+            ? "STUDY_SET_HIDDEN"
+            : "STUDY_SET_RESTORED",
+          "study_set",
+          studySetId,
+          previous,
+          { status }
+        );
+      }
+    });
 
     res.json({ status });
   });
@@ -856,6 +925,28 @@ export function createApp(database = openDatabase(), quizGenerator = generateQui
     `).all();
 
     res.json({ comments });
+  });
+
+  // Retrieve administrative action history
+  app.get("/api/admin/audit-logs", auth.requireAdmin, (_req, res) => {
+    const logs = database.prepare(`
+      SELECT
+        l.audit_id AS auditId,
+        l.admin_id AS adminId,
+        u.display_name AS adminName,
+        l.action,
+        l.target_type AS targetType,
+        l.target_id AS targetId,
+        l.previous_value AS previousValue,
+        l.new_value AS newValue,
+        l.created_at AS createdAt
+      FROM admin_audit_logs l
+      JOIN users u ON u.user_id = l.admin_id
+      ORDER BY l.created_at DESC, l.audit_id DESC
+      LIMIT 500
+    `).all();
+
+    res.json({ logs });
   });
 
   app.get("/api/admin/dashboard", auth.requireAdmin, (_req, res) => {
@@ -906,13 +997,41 @@ export function createApp(database = openDatabase(), quizGenerator = generateQui
     if (userId === req.user.userId && (role !== "admin" || accountStatus !== "active")) {
       return res.status(400).json({ error: "You cannot remove your own admin access." });
     }
-    const result = database.prepare("UPDATE users SET role=?,account_status=? WHERE user_id=?")
-      .run(role, accountStatus, userId);
-    if (!result.changes) return res.status(404).json({ error: "User not found." });
-    if (accountStatus === "suspended") {
-      database.prepare("UPDATE sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL")
-        .run(utcTimestamp(), userId);
+    const previous = database.prepare(`
+      SELECT role, account_status AS accountStatus
+      FROM users WHERE user_id = ?
+    `).get(userId);
+
+    if (!previous) {
+      return res.status(404).json({ error: "User not found." });
     }
+
+    transaction(database, () => {
+      database.prepare(`
+        UPDATE users SET role=?, account_status=?
+        WHERE user_id=?
+      `).run(role, accountStatus, userId);
+
+      if (accountStatus === "suspended") {
+        database.prepare(`
+          UPDATE sessions SET revoked_at=?
+          WHERE user_id=? AND revoked_at IS NULL
+        `).run(utcTimestamp(), userId);
+      }
+
+      if (previous.role !== role ||
+          previous.accountStatus !== accountStatus) {
+        recordAudit(
+          req.user.userId,
+          "USER_UPDATED",
+          "user",
+          userId,
+          previous,
+          { role, accountStatus }
+        );
+      }
+    });
+
     res.json({ ok: true });
   });
 

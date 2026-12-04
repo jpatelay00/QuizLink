@@ -404,6 +404,210 @@ test("registration, quiz persistence, history, sessions, and roles", async () =>
     assert.equal((await request(sharedReview, other)).status, 200);
     assert.equal((await request("/api/quiz-attempts", other)).data.attempts[0].canRetake, 0);
 
+    // Verify regular students cannot access admin endpoints.
+    for (const endpoint of [
+      "/api/admin/dashboard",
+      "/api/admin/users",
+      "/api/admin/study-sets",
+      "/api/admin/comments",
+      "/api/admin/audit-logs"
+    ]) {
+      assert.equal((await request(endpoint, other)).status, 403);
+    }
+
+    // Make the study set public again for moderation tests.
+    const setPath = `/api/study-sets/${setId}`;
+
+    assert.equal((await request(setPath, {
+      ...owner,
+      method: "PATCH",
+      body: { visibility: "public" }
+    })).status, 200);
+
+    const adminSetPath = `/api/admin/study-sets/${setId}`;
+
+    const moderateSet = (session, status) =>
+      request(adminSetPath, {
+        ...session,
+        method: "PATCH",
+        body: { status }
+      });
+
+    // Unauthorized moderation must fail.
+    assert.equal((await moderateSet(other, "hidden")).status, 403);
+    assert.equal((await moderateSet({}, "hidden")).status, 401);
+
+    // CSRF protection must remain enabled.
+    assert.equal((await moderateSet({
+      cookie: ownerCookie
+    }, "hidden")).status, 403);
+
+    // Reject unsupported moderation statuses.
+    assert.equal((await moderateSet(owner, "invalid")).status, 400);
+
+    // Hide the public study set.
+    assert.equal((await moderateSet(owner, "hidden")).status, 200);
+
+    // Verify the stored moderation status.
+    assert.equal(database.prepare(`
+      SELECT moderation_status
+      FROM study_sets WHERE study_set_id = ?
+    `).get(setId).moderation_status, "hidden");
+
+    // Other students must not access hidden study sets.
+    assert.equal((await request(setPath, other)).status, 404);
+
+    // The owner retains access.
+    assert.equal((await request(setPath, owner)).status, 200);
+
+    // Hidden study sets must disappear from library listings.
+    const library = await request("/api/study-sets", other);
+
+    assert.equal(library.status, 200);
+    assert.ok(!library.data.sets.some(
+      (set) => set.studySetId === setId
+    ));
+
+    // Hidden study sets must disappear from public search.
+    const search = await request(
+      "/api/study-sets/search?q=Cell", other
+    );
+
+    assert.equal(search.status, 200);
+    assert.ok(!search.data.sets.some(
+      (set) => set.studySetId === setId
+    ));
+
+    // Hidden quizzes cannot be accessed or completed.
+    assert.equal((await request(quizPath, other)).status, 404);
+    assert.equal((await takeSharedQuiz()).status, 404);
+
+    // Associated hints cannot be accessed.
+    assert.equal((await request(hintPath, {
+      ...other, method: "POST"
+    })).status, 404);
+
+    // Associated bookmarked questions must not be exposed.
+    assert.deepEqual(
+      (await request("/api/question-bookmarks", other)).data.bookmarks,
+      []
+    );
+
+    // New bookmarks on hidden quizzes must be rejected.
+    assert.equal((await request(
+      `/api/question-bookmarks/${questionId}`,
+      { ...other, method: "PUT" }
+    )).status, 404);
+
+    // Hidden study sets cannot receive new favorites.
+    assert.equal((await request(`${setPath}/favorite`, {
+      ...other, method: "PUT"
+    })).status, 404);
+
+    // Hidden study sets cannot receive public comments.
+    assert.equal((await request(commentsPath, other)).status, 404);
+
+    assert.equal((await request(commentsPath, {
+      ...other,
+      method: "POST",
+      body: { body: "This comment should be rejected." }
+    })).status, 404);
+
+    // Historical quiz results remain accessible.
+    assert.equal((await request(sharedReview, other)).status, 200);
+
+    // Hidden quizzes cannot be retaken from history.
+    const hiddenHistory = await request("/api/quiz-attempts", other);
+
+    assert.equal(
+      hiddenHistory.data.attempts.find(
+        (attempt) => attempt.quizId === quizId
+      ).canRetake,
+      0
+    );
+
+    // Owners cannot bypass moderation by changing visibility.
+    for (const visibility of ["private", "public"]) {
+      assert.equal((await request(setPath, {
+        ...owner,
+        method: "PATCH",
+        body: { visibility }
+      })).status, 200);
+    }
+
+    assert.equal((await request(setPath, other)).status, 404);
+    assert.equal((await request(quizPath, other)).status, 404);
+
+    // Dashboard must count the hidden study set.
+    const hiddenDashboard = await request(
+      "/api/admin/dashboard", owner
+    );
+
+    assert.ok(hiddenDashboard.data.stats.hiddenStudySets >= 1);
+
+    // Administrators can locate hidden study sets.
+    const moderatedSets = await request(
+      "/api/admin/study-sets", owner
+    );
+
+    assert.ok(moderatedSets.data.sets.some(
+      (set) => set.studySetId === setId &&
+        set.moderationStatus === "hidden"
+    ));
+
+    // Restore the study set.
+    assert.equal((await moderateSet(owner, "visible")).status, 200);
+
+    // Public access should return.
+    assert.equal((await request(setPath, other)).status, 200);
+    assert.equal((await request(quizPath, other)).status, 200);
+    assert.equal((await request(commentsPath, other)).status, 200);
+
+    // Verify previous bookmarks become accessible again.
+    assert.ok(
+      (await request("/api/question-bookmarks", other))
+        .data.bookmarks.some(
+          (bookmark) => bookmark.questionId === questionId
+        )
+    );
+
+    // Verify centralized comment management.
+    const managedComments = await request(
+      "/api/admin/comments", owner
+    );
+
+    assert.equal(managedComments.status, 200);
+    assert.ok(managedComments.data.comments.some(
+      (item) => item.commentId === comment.data.commentId
+    ));
+
+    // Verify moderation audit records.
+    const moderationLogs = (
+      await request("/api/admin/audit-logs", owner)
+    ).data.logs;
+
+    for (const action of [
+      "STUDY_SET_HIDDEN",
+      "STUDY_SET_RESTORED"
+    ]) {
+      assert.ok(moderationLogs.some(
+        (log) => log.action === action &&
+          log.targetType === "study_set" &&
+          log.targetId === setId
+      ), `Missing audit action: ${action}`);
+    }
+
+    for (const action of [
+      "COMMENT_HIDDEN",
+      "COMMENT_RESTORED"
+    ]) {
+      assert.ok(moderationLogs.some(
+        (log) => log.action === action &&
+          log.targetType === "comment" &&
+          log.targetId === comment.data.commentId
+      ), `Missing audit action: ${action}`);
+    }
+
     const adminList = await request("/api/admin/users", { cookie: ownerCookie });
     assert.equal(adminList.status, 200);
     const sam = adminList.data.users.find((user) => user.email === "sam@example.test");
@@ -414,8 +618,110 @@ test("registration, quiz persistence, history, sessions, and roles", async () =>
     assert.equal(suspended.status, 200);
     assert.equal((await request("/api/auth/me", { cookie: second.cookie })).status, 401);
 
+    // Verify access restrictions for administrator endpoints.
+    for (const endpoint of [
+      "/api/admin/dashboard",
+      "/api/admin/study-sets",
+      "/api/admin/comments",
+      "/api/admin/audit-logs"
+    ]) {
+      assert.equal((await request(endpoint)).status, 401);
+      assert.equal((await request(endpoint, {
+        cookie: ownerCookie
+      })).status, 200);
+    }
+
+    // Verify admin dashboard statistics.
+    const dashboard = await request("/api/admin/dashboard", {
+      cookie: ownerCookie
+    });
+
+    const stats = dashboard.data.stats;
+
+    assert.equal(
+      stats.totalUsers,
+      database.prepare("SELECT COUNT(*) AS count FROM users").get().count
+    );
+
+    assert.equal(
+      stats.activeUsers + stats.suspendedUsers,
+      stats.totalUsers
+    );
+
+    assert.equal(
+      stats.totalQuizzes,
+      database.prepare("SELECT COUNT(*) AS count FROM quizzes").get().count
+    );
+
+    assert.equal(
+      stats.hiddenStudySets,
+      database.prepare(`
+        SELECT COUNT(*) AS count FROM study_sets
+        WHERE moderation_status = 'hidden'
+      `).get().count
+    );
+
+    // Verify saved quizzes belong to the current user.
+    const savedQuizzes = await request("/api/quizzes", {
+      cookie: ownerCookie
+    });
+
+    assert.equal(savedQuizzes.status, 200);
+    assert.ok(Array.isArray(savedQuizzes.data.quizzes));
+
+    const currentOwner = await request("/api/auth/me", {
+      cookie: ownerCookie
+    });
+
+    const ownerId = currentOwner.data.user.userId;
+
+    const expectedQuizIds = database.prepare(`
+      SELECT quiz_id AS quizId
+      FROM quizzes
+      WHERE owner_id = ?
+      ORDER BY quiz_id
+    `).all(ownerId).map((quiz) => quiz.quizId);
+
+    const actualQuizIds = savedQuizzes.data.quizzes
+      .map((quiz) => quiz.quizId)
+      .sort((a, b) => a - b);
+
+    assert.deepEqual(actualQuizIds, expectedQuizIds);
+    assert.equal((await request("/api/quizzes")).status, 401);
+
+    // Verify account suspension was recorded in the audit log.
+    const auditResponse = await request("/api/admin/audit-logs", {
+      cookie: ownerCookie
+    });
+
+    assert.equal(auditResponse.status, 200);
+    assert.ok(Array.isArray(auditResponse.data.logs));
+
+    const suspensionLog = auditResponse.data.logs.find((log) =>
+      log.action === "USER_UPDATED" &&
+      log.targetType === "user" &&
+      log.targetId === sam.userId &&
+      JSON.parse(log.newValue).accountStatus === "suspended"
+    );
+
+    assert.ok(suspensionLog, "Account suspension must be audited.");
+    assert.equal(suspensionLog.adminId, ownerId);
+
+    assert.equal(
+      JSON.parse(suspensionLog.previousValue).accountStatus,
+      "active"
+    );
+
+    // Verify suspended accounts cannot access the admin API.
+    assert.equal((await request("/api/admin/dashboard", {
+      cookie: second.cookie
+    })).status, 401);
+
     const tables = database.prepare("SELECT name FROM sqlite_master WHERE type='table'").all();
-    assert.equal(tables.length, 13);
+    assert.equal(tables.length, 14);
+    assert.ok(tables.some(
+      (table) => table.name === "admin_audit_logs"
+    ));
     assert.deepEqual(database.prepare("PRAGMA foreign_key_check").all(), []);
   } finally {
     await new Promise((resolve) => server.close(resolve));

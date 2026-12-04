@@ -84,6 +84,7 @@ function App() {
   const [adminTab, setAdminTab] = useState("overview");
   const [adminSets, setAdminSets] = useState([]);
   const [adminComments, setAdminComments] = useState([]);
+  const [auditLogs, setAuditLogs] = useState([]);
   const [contentSearch, setContentSearch] = useState("");
   const [moderationFilter, setModerationFilter] = useState("all");
   const [moderating, setModerating] = useState(false);
@@ -372,6 +373,7 @@ function App() {
       setAdminSearch("");
       setAdminSets([]);
       setAdminComments([]);
+      setAuditLogs([]);
       setAdminTab("overview");
       setContentSearch("");
       setModerationFilter("all");
@@ -587,15 +589,17 @@ function App() {
     setError("");
 
     try {
-      const [dashboard, accounts, sets, comments] = await Promise.all([
+      const [dashboard, accounts, sets, comments, audit] = await Promise.all([
         api("/api/admin/dashboard"),
         api("/api/admin/users"),
         api("/api/admin/study-sets"),
-        api("/api/admin/comments")
+        api("/api/admin/comments"),
+        api("/api/admin/audit-logs")
       ]);
 
       setAdminSets(sets.sets);
       setAdminComments(comments.comments);
+      setAuditLogs(audit.logs);
 
       setAdminStats(dashboard.stats);
       setAdminUsers(accounts.users);
@@ -604,6 +608,7 @@ function App() {
       setAdminUsers([]);
       setAdminSets([]);
       setAdminComments([]);
+      setAuditLogs([]);
       setError(err.message);
     } finally {
       setAdminLoading(false);
@@ -1171,7 +1176,8 @@ function App() {
                       ["overview", "Overview"],
                       ["users", "Users"],
                       ["sets", "Study Sets"],
-                      ["comments", "Comments"]
+                      ["comments", "Comments"],
+                      ["logs", "Audit Logs"]
                     ].map(([key, label]) => (
                       <button
                         key={key}
@@ -1414,6 +1420,75 @@ function App() {
                     (moderationFilter === "all" ||
                       comment.status === moderationFilter)
                   ) && <p>No matching comments found.</p>}
+                </section>
+              )}
+
+              {view === "admin" && user.role === "admin"
+                && adminTab === "logs" && (
+                <section className="card">
+                  <h2>Administrative Audit Logs</h2>
+                  <p>Review administrative actions and account changes.</p>
+
+                  <label>
+                    Search audit logs
+                    <input
+                      type="search"
+                      placeholder="Search by administrator or action..."
+                      value={contentSearch}
+                      onChange={(event) =>
+                        setContentSearch(event.target.value)}
+                    />
+                  </label>
+
+                  <p>Showing up to 500 recent administrative actions.</p>
+
+                  {adminLoading && <p>Loading audit logs...</p>}
+
+                  {!adminLoading && auditLogs.filter((log) =>
+                    `${log.adminName} ${log.action} ${log.targetType} ${log.targetId}`
+                      .toLowerCase()
+                      .includes(contentSearch.trim().toLowerCase())
+                  ).map((log) => (
+                    <article className="moderation-card" key={log.auditId}>
+                      <div className="moderation-heading">
+                        <div>
+                          <h3>
+                            {log.action.replace(/_/g, " ")}
+                          </h3>
+                          <p>Administrator: {log.adminName}</p>
+                        </div>
+                        <span className="audit-date">
+                          {log.createdAt} UTC
+                        </span>
+                      </div>
+
+                      <p>
+                        Target: {log.targetType.replace(/_/g, " ")}
+                        {" #"}{log.targetId}
+                      </p>
+
+                      <div className="audit-values">
+                        <div>
+                          <strong>Previous value</strong>
+                          <pre>{JSON.stringify(
+                            JSON.parse(log.previousValue), null, 2
+                          )}</pre>
+                        </div>
+                        <div>
+                          <strong>New value</strong>
+                          <pre>{JSON.stringify(
+                            JSON.parse(log.newValue), null, 2
+                          )}</pre>
+                        </div>
+                      </div>
+                    </article>
+                  ))}
+
+                  {!adminLoading && !auditLogs.some((log) =>
+                    `${log.adminName} ${log.action} ${log.targetType} ${log.targetId}`
+                      .toLowerCase()
+                      .includes(contentSearch.trim().toLowerCase())
+                  ) && <p>No matching administrative actions found.</p>}
                 </section>
               )}
 
