@@ -10,13 +10,14 @@ const formats = {
 
 const navigation = [
   ["quiz", "Practice"], ["sets", "Library"], ["history", "Results"],
-  ["bookmarks", "Saved"], ["profile", "Account"], ["admin", "Admin"]
+  ["saved-quizzes", "Saved Quizzes"], ["bookmarks", "Saved Questions"], ["profile", "Account"], ["admin", "Admin"]
 ];
 
 const navPaths = {
   quiz: "M4 5h16v14H4z M8 9h8 M8 13h5",
   sets: "M4 5h6v14H4z M14 5h6v14h-6z M7 9h.1 M17 9h.1",
   history: "M5 19h14 M7 15v-4 M12 15V7 M17 15v-7",
+  "saved-quizzes": "M5 4h14v16H5z M8 8h8 M8 12h8 M8 16h5",
   bookmarks: "M7 4h10v16l-5-3-5 3z",
   profile: "M12 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M6 19v-2a6 6 0 0 1 12 0v2",
   admin: "M12 3l7 3v5c0 4-3 7-7 10-4-3-7-6-7-10V6z M9 12l2 2 4-4"
@@ -70,6 +71,9 @@ function App() {
   const [flippedCards, setFlippedCards] = useState({});
   const [history, setHistory] = useState([]);
   const [bookmarks, setBookmarks] = useState([]);
+  const [savedQuizzes, setSavedQuizzes] = useState([]);
+  const [quizSearch, setQuizSearch] = useState("");
+  const [loadingQuizzes, setLoadingQuizzes] = useState(false);
   const [review, setReview] = useState(null);
   const [profileForm, setProfileForm] = useState({ displayName: "", bio: "" });
   const [passwordForm, setPasswordForm] = useState({ currentPassword: "", newPassword: "" });
@@ -125,8 +129,23 @@ function App() {
     }
     if (nextView === "sets") refreshSets();
     if (nextView === "bookmarks") refreshBookmarks();
+    if (nextView === "saved-quizzes") refreshSavedQuizzes();
   }
 
+
+  async function refreshSavedQuizzes() {
+    setSavedQuizzes([]);
+    setLoadingQuizzes(true);
+
+    try {
+      const data = await api("/api/quizzes");
+      setSavedQuizzes(data.quizzes);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoadingQuizzes(false);
+    }
+  }
 
   async function refreshBookmarks() {
     try {
@@ -341,6 +360,8 @@ function App() {
       setStudySets([]);
       setSelectedSet(null);
       setBookmarks([]);
+      setSavedQuizzes([]);
+      setQuizSearch("");
       setView("quiz");
       setMessage("You have logged out.");
     } catch (err) {
@@ -908,6 +929,72 @@ function App() {
               )}
             </section>}
           </>}
+
+          {view === "saved-quizzes" && (
+            <section className="card">
+              <h1>Saved Quizzes</h1>
+              <p>Access and retake quizzes you have generated.</p>
+
+              <label>
+                Search quizzes
+                <input
+                  type="search"
+                  placeholder="Search by quiz title..."
+                  value={quizSearch}
+                  onChange={(event) => setQuizSearch(event.target.value)}
+                />
+              </label>
+
+              <p>{savedQuizzes.length} saved quizzes</p>
+
+              {loadingQuizzes ? (
+                <p>Loading quizzes...</p>
+              ) : savedQuizzes.length === 0 ? (
+                <div>
+                  <p>You have not generated any quizzes yet.</p>
+                  <button
+                    className="primary"
+                    onClick={() => showView("quiz")}
+                  >
+                    Go to Practice
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {savedQuizzes
+                    .filter((item) =>
+                      item.title.toLowerCase().includes(
+                        quizSearch.trim().toLowerCase()
+                      )
+                    )
+                    .map((item) => (
+                      <div className="set-row" key={item.quizId}>
+                        <div>
+                          <strong>{item.title}</strong>
+                          <p>
+                            {formats[item.questionType]} · {item.difficulty}
+                            {" · "}{item.questionCount} questions
+                          </p>
+                        </div>
+
+                        <button
+                          disabled={busy}
+                          onClick={() => openQuiz(item.quizId)}
+                        >
+                          Take quiz
+                        </button>
+                      </div>
+                    ))}
+
+                  {!savedQuizzes.some((item) =>
+                    item.title.toLowerCase().includes(
+                      quizSearch.trim().toLowerCase()
+                    )
+                  ) && <p>No matching quizzes found.</p>}
+                </>
+              )}
+            </section>
+          )}
 
           {view === "bookmarks" && (
             <section className="card">

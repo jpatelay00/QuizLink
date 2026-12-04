@@ -265,6 +265,26 @@ export function createApp(database = openDatabase(), quizGenerator = generateQui
     res.status(201).json(saved);
   });
 
+  // Retrieve quizzes owned by the current user
+  app.get("/api/quizzes", auth.requireAuth, (req, res) => {
+    const quizzes = database.prepare(`
+      SELECT
+        z.quiz_id AS quizId,
+        z.title,
+        z.difficulty,
+        z.question_type AS questionType,
+        z.study_set_id AS studySetId,
+        z.created_at AS createdAt,
+        (SELECT COUNT(*) FROM questions q
+         WHERE q.quiz_id = z.quiz_id) AS questionCount
+      FROM quizzes z
+      WHERE z.owner_id = ?
+      ORDER BY z.created_at DESC, z.quiz_id DESC
+    `).all(req.user.userId);
+
+    res.json({ quizzes });
+  });
+
   app.get("/api/quizzes/:id", auth.requireAuth, (req, res) => {
     const quizId = Number(req.params.id);
     if (!Number.isSafeInteger(quizId) || quizId <= 0) return res.status(400).json({ error: "Invalid quiz." });
