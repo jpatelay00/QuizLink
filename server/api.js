@@ -11,12 +11,32 @@ const validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const clientDist = join(dirname(fileURLToPath(import.meta.url)), "..", "client", "dist");
 const quizAccess = `(z.owner_id = ? OR EXISTS (
   SELECT 1 FROM study_sets s
-  WHERE s.study_set_id = z.study_set_id AND s.owner_id = z.owner_id AND s.visibility = 'public'
+  WHERE s.study_set_id = z.study_set_id AND s.owner_id = z.owner_id
+    AND s.visibility = 'public'
+    AND s.moderation_status = 'visible'
 ))`;
 
 export function createApp(database = openDatabase(), quizGenerator = generateQuizData, hintGenerator = generateQuestionHint, flashcardGenerator = generateFlashcardData) {
   const app = express();
   const auth = createAuth(database);
+
+  function recordAudit(adminId, action, targetType,
+    targetId, previousValue, newValue) {
+
+    database.prepare(`
+      INSERT INTO admin_audit_logs (
+        admin_id, action, target_type, target_id,
+        previous_value, new_value
+      ) VALUES (?, ?, ?, ?, ?, ?)
+    `).run(
+      adminId,
+      action,
+      targetType,
+      targetId,
+      JSON.stringify(previousValue),
+      JSON.stringify(newValue)
+    );
+  }
   app.disable("x-powered-by");
   app.use(express.json({ limit: "100kb" }));
   app.use((_req, res, next) => {
@@ -274,6 +294,26 @@ export function createApp(database = openDatabase(), quizGenerator = generateQui
     res.status(201).json(saved);
   });
 
+  // Retrieve quizzes owned by the current user
+  app.get("/api/quizzes", auth.requireAuth, (req, res) => {
+    const quizzes = database.prepare(`
+      SELECT
+        z.quiz_id AS quizId,
+        z.title,
+        z.difficulty,
+        z.question_type AS questionType,
+        z.study_set_id AS studySetId,
+        z.created_at AS createdAt,
+        (SELECT COUNT(*) FROM questions q
+         WHERE q.quiz_id = z.quiz_id) AS questionCount
+      FROM quizzes z
+      WHERE z.owner_id = ?
+      ORDER BY z.created_at DESC, z.quiz_id DESC
+    `).all(req.user.userId);
+
+    res.json({ quizzes });
+  });
+
   app.get("/api/quizzes/:id", auth.requireAuth, (req, res) => {
     const quizId = Number(req.params.id);
     if (!Number.isSafeInteger(quizId) || quizId <= 0) return res.status(400).json({ error: "Invalid quiz." });
@@ -345,13 +385,16 @@ export function createApp(database = openDatabase(), quizGenerator = generateQui
   app.get("/api/study-sets", auth.requireAuth, (req, res) => {
     const sets = database.prepare(`
       SELECT s.study_set_id AS studySetId, s.owner_id AS ownerId, s.title, s.description,
-             s.topic, s.subject, s.visibility, s.created_at AS createdAt,
+             s.topic, s.subject, s.visibility, s.moderation_status AS moderationStatus, s.created_at AS createdAt,
              u.display_name AS ownerName,
              EXISTS(SELECT 1 FROM favorite_study_sets f WHERE f.study_set_id=s.study_set_id AND f.user_id=?) AS isFavorite,
              (SELECT COUNT(*) FROM flashcards c WHERE c.study_set_id=s.study_set_id) AS cardCount,
              (SELECT COUNT(*) FROM quizzes z WHERE z.study_set_id=s.study_set_id AND z.owner_id=s.owner_id) AS quizCount
       FROM study_sets s JOIN users u ON u.user_id=s.owner_id
-      WHERE s.owner_id=? OR s.visibility='public'
+      WHERE s.owner_id=? OR (
+        s.visibility='public'
+        AND s.moderation_status='visible'
+      )
       ORDER BY s.created_at DESC, s.study_set_id DESC
     `).all(req.user.userId, req.user.userId);
     res.json({ sets });
@@ -402,6 +445,7 @@ export function createApp(database = openDatabase(), quizGenerator = generateQui
       FROM study_sets s
       JOIN users u ON u.user_id = s.owner_id
       WHERE s.visibility = 'public'
+        AND s.moderation_status = 'visible'
         AND (
           s.title LIKE ? ESCAPE '\\'
           OR s.topic LIKE ? ESCAPE '\\'
@@ -421,9 +465,12 @@ export function createApp(database = openDatabase(), quizGenerator = generateQui
     if (!Number.isSafeInteger(studySetId) || studySetId <= 0) return res.status(400).json({ error: "Invalid study set." });
     const set = database.prepare(`
       SELECT s.study_set_id AS studySetId, s.owner_id AS ownerId, s.title, s.description,
-             s.topic, s.subject, s.visibility, u.display_name AS ownerName
+             s.topic, s.subject, s.visibility, s.moderation_status AS moderationStatus, u.display_name AS ownerName
       FROM study_sets s JOIN users u ON u.user_id=s.owner_id
-      WHERE s.study_set_id=? AND (s.owner_id=? OR s.visibility='public')
+      WHERE s.study_set_id=? AND (s.owner_id=? OR (
+        s.visibility='public'
+        AND s.moderation_status='visible'
+      ))
     `).get(studySetId, req.user.userId);
     if (!set) return res.status(404).json({ error: "Study set not found." });
     const cards = database.prepare(`
@@ -465,6 +512,7 @@ export function createApp(database = openDatabase(), quizGenerator = generateQui
       FROM study_sets
       WHERE study_set_id = ?
         AND visibility = 'public'
+        AND moderation_status = 'visible'
     `).get(studySetId);
 
     if (!set) {
@@ -516,6 +564,7 @@ export function createApp(database = openDatabase(), quizGenerator = generateQui
       FROM study_sets
       WHERE study_set_id = ?
         AND visibility = 'public'
+        AND moderation_status = 'visible'
     `).get(studySetId);
 
     if (!set) {
@@ -545,12 +594,42 @@ export function createApp(database = openDatabase(), quizGenerator = generateQui
         !["visible", "hidden"].includes(status)) {
       return res.status(400).json({ error: "Invalid comment or visibility." });
     }
-    const result = database.prepare(`
-      UPDATE study_set_comments SET status=?
-      WHERE comment_id=? AND study_set_id=?
-        AND EXISTS (SELECT 1 FROM study_sets WHERE study_set_id=? AND visibility='public')
-    `).run(status, commentId, studySetId, studySetId);
-    if (!result.changes) return res.status(404).json({ error: "Public comment not found." });
+    const previous = database.prepare(`
+      SELECT c.status
+      FROM study_set_comments c
+      JOIN study_sets s
+        ON s.study_set_id = c.study_set_id
+      WHERE c.comment_id = ?
+        AND c.study_set_id = ?
+        AND s.visibility = 'public'
+    `).get(commentId, studySetId);
+
+    if (!previous) {
+      return res.status(404).json({
+        error: "Public comment not found."
+      });
+    }
+
+    transaction(database, () => {
+      if (previous.status !== status) {
+        database.prepare(`
+          UPDATE study_set_comments SET status=?
+          WHERE comment_id=? AND study_set_id=?
+        `).run(status, commentId, studySetId);
+
+        recordAudit(
+          req.user.userId,
+          status === "hidden"
+            ? "COMMENT_HIDDEN"
+            : "COMMENT_RESTORED",
+          "comment",
+          commentId,
+          previous,
+          { status }
+        );
+      }
+    });
+
     res.json({ status });
   });
 
@@ -607,7 +686,7 @@ export function createApp(database = openDatabase(), quizGenerator = generateQui
   app.put("/api/study-sets/:id/favorite", auth.requireCsrf, (req, res) => {
     const studySetId = Number(req.params.id);
     if (!Number.isSafeInteger(studySetId) || studySetId <= 0) return res.status(400).json({ error: "Invalid study set." });
-    const set = database.prepare("SELECT 1 FROM study_sets WHERE study_set_id=? AND (owner_id=? OR visibility='public')")
+    const set = database.prepare("SELECT 1 FROM study_sets WHERE study_set_id=? AND (owner_id=? OR (visibility='public' AND moderation_status='visible'))")
       .get(studySetId, req.user.userId);
     if (!set) return res.status(404).json({ error: "Study set not found." });
     database.prepare("INSERT OR IGNORE INTO favorite_study_sets(user_id,study_set_id) VALUES (?,?)")
@@ -790,6 +869,161 @@ export function createApp(database = openDatabase(), quizGenerator = generateQui
       total: questions.length });
   });
 
+  // Admin dashboard statistics
+  // Administrator study set management
+  app.get("/api/admin/study-sets", auth.requireAdmin, (_req, res) => {
+    const sets = database.prepare(`
+      SELECT
+        s.study_set_id AS studySetId,
+        s.title,
+        s.visibility,
+        s.moderation_status AS moderationStatus,
+        s.created_at AS createdAt,
+        u.display_name AS ownerName,
+        (SELECT COUNT(*) FROM quizzes z
+          WHERE z.study_set_id = s.study_set_id) AS quizCount,
+        (SELECT COUNT(*) FROM flashcards f
+          WHERE f.study_set_id = s.study_set_id) AS cardCount,
+        (SELECT COUNT(*) FROM study_set_comments c
+          WHERE c.study_set_id = s.study_set_id) AS commentCount
+      FROM study_sets s
+      JOIN users u ON u.user_id = s.owner_id
+      WHERE s.visibility = 'public'
+        OR s.moderation_status = 'hidden'
+      ORDER BY s.created_at DESC, s.study_set_id DESC
+    `).all();
+
+    res.json({ sets });
+  });
+
+  // Hide or restore a study set
+  app.patch("/api/admin/study-sets/:id",
+    auth.requireAdmin, auth.requireCsrf, (req, res) => {
+
+    const studySetId = Number(req.params.id);
+    const status = req.body?.status;
+
+    if (!Number.isSafeInteger(studySetId) ||
+        studySetId <= 0 ||
+        !["visible", "hidden"].includes(status)) {
+      return res.status(400).json({
+        error: "Invalid study set or moderation status."
+      });
+    }
+
+    const previous = database.prepare(`
+      SELECT moderation_status AS status
+      FROM study_sets
+      WHERE study_set_id = ?
+        AND (visibility = 'public'
+          OR moderation_status = 'hidden')
+    `).get(studySetId);
+
+    if (!previous) {
+      return res.status(404).json({
+        error: "Study set not found."
+      });
+    }
+
+    transaction(database, () => {
+      if (previous.status !== status) {
+        database.prepare(`
+          UPDATE study_sets
+          SET moderation_status = ?,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE study_set_id = ?
+        `).run(status, studySetId);
+
+        recordAudit(
+          req.user.userId,
+          status === "hidden"
+            ? "STUDY_SET_HIDDEN"
+            : "STUDY_SET_RESTORED",
+          "study_set",
+          studySetId,
+          previous,
+          { status }
+        );
+      }
+    });
+
+    res.json({ status });
+  });
+
+  // Centralized comment moderation
+  app.get("/api/admin/comments", auth.requireAdmin, (_req, res) => {
+    const comments = database.prepare(`
+      SELECT
+        c.comment_id AS commentId,
+        c.study_set_id AS studySetId,
+        c.body,
+        c.status,
+        c.created_at AS createdAt,
+        s.title AS studySetTitle,
+        s.moderation_status AS studySetStatus,
+        u.display_name AS authorName
+      FROM study_set_comments c
+      JOIN study_sets s ON s.study_set_id = c.study_set_id
+      JOIN users u ON u.user_id = c.author_id
+      WHERE s.visibility = 'public'
+      ORDER BY c.created_at DESC, c.comment_id DESC
+    `).all();
+
+    res.json({ comments });
+  });
+
+  // Retrieve administrative action history
+  app.get("/api/admin/audit-logs", auth.requireAdmin, (_req, res) => {
+    const logs = database.prepare(`
+      SELECT
+        l.audit_id AS auditId,
+        l.admin_id AS adminId,
+        u.display_name AS adminName,
+        l.action,
+        l.target_type AS targetType,
+        l.target_id AS targetId,
+        l.previous_value AS previousValue,
+        l.new_value AS newValue,
+        l.created_at AS createdAt
+      FROM admin_audit_logs l
+      JOIN users u ON u.user_id = l.admin_id
+      ORDER BY l.created_at DESC, l.audit_id DESC
+      LIMIT 500
+    `).all();
+
+    res.json({ logs });
+  });
+
+  app.get("/api/admin/dashboard", auth.requireAdmin, (_req, res) => {
+    const stats = database.prepare(`
+      SELECT
+        (SELECT COUNT(*) FROM users) AS totalUsers,
+        (SELECT COUNT(*) FROM users
+          WHERE account_status = 'active') AS activeUsers,
+        (SELECT COUNT(*) FROM users
+          WHERE account_status = 'suspended') AS suspendedUsers,
+        (SELECT COUNT(*) FROM users
+          WHERE role = 'admin') AS totalAdmins,
+        (SELECT COUNT(*) FROM quizzes) AS totalQuizzes,
+        (SELECT COUNT(*) FROM study_sets) AS totalStudySets,
+        (SELECT COUNT(*) FROM study_sets
+          WHERE visibility = 'public'
+            AND moderation_status = 'visible') AS publicStudySets,
+        (SELECT COUNT(*) FROM study_sets
+          WHERE moderation_status = 'hidden') AS hiddenStudySets,
+        (SELECT COUNT(*) FROM study_sets
+          WHERE visibility = 'private') AS privateStudySets,
+        (SELECT COUNT(*) FROM quiz_attempts
+          WHERE completed_at IS NOT NULL) AS completedAttempts,
+        (SELECT COUNT(*) FROM question_bookmarks) AS savedQuestions,
+        (SELECT COUNT(*) FROM study_set_comments) AS totalComments,
+        (SELECT COUNT(*) FROM study_set_comments
+          WHERE status = 'hidden') AS hiddenComments
+    `).get();
+
+    res.json({ stats });
+  });
+
   app.get("/api/admin/users", auth.requireAdmin, (_req, res) => {
     const users = database.prepare(`
       SELECT user_id AS userId,email,display_name AS displayName,role,
@@ -808,13 +1042,41 @@ export function createApp(database = openDatabase(), quizGenerator = generateQui
     if (userId === req.user.userId && (role !== "admin" || accountStatus !== "active")) {
       return res.status(400).json({ error: "You cannot remove your own admin access." });
     }
-    const result = database.prepare("UPDATE users SET role=?,account_status=? WHERE user_id=?")
-      .run(role, accountStatus, userId);
-    if (!result.changes) return res.status(404).json({ error: "User not found." });
-    if (accountStatus === "suspended") {
-      database.prepare("UPDATE sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL")
-        .run(utcTimestamp(), userId);
+    const previous = database.prepare(`
+      SELECT role, account_status AS accountStatus
+      FROM users WHERE user_id = ?
+    `).get(userId);
+
+    if (!previous) {
+      return res.status(404).json({ error: "User not found." });
     }
+
+    transaction(database, () => {
+      database.prepare(`
+        UPDATE users SET role=?, account_status=?
+        WHERE user_id=?
+      `).run(role, accountStatus, userId);
+
+      if (accountStatus === "suspended") {
+        database.prepare(`
+          UPDATE sessions SET revoked_at=?
+          WHERE user_id=? AND revoked_at IS NULL
+        `).run(utcTimestamp(), userId);
+      }
+
+      if (previous.role !== role ||
+          previous.accountStatus !== accountStatus) {
+        recordAudit(
+          req.user.userId,
+          "USER_UPDATED",
+          "user",
+          userId,
+          previous,
+          { role, accountStatus }
+        );
+      }
+    });
+
     res.json({ ok: true });
   });
 

@@ -10,13 +10,14 @@ const formats = {
 
 const navigation = [
   ["quiz", "Practice"], ["sets", "Library"], ["history", "Results"],
-  ["bookmarks", "Saved"], ["profile", "Account"], ["admin", "Admin"]
+  ["saved-quizzes", "Saved Quizzes"], ["bookmarks", "Saved Questions"], ["profile", "Account"], ["admin", "Admin"]
 ];
 
 const navPaths = {
   quiz: "M4 5h16v14H4z M8 9h8 M8 13h5",
   sets: "M4 5h6v14H4z M14 5h6v14h-6z M7 9h.1 M17 9h.1",
   history: "M5 19h14 M7 15v-4 M12 15V7 M17 15v-7",
+  "saved-quizzes": "M5 4h14v16H5z M8 8h8 M8 12h8 M8 16h5",
   bookmarks: "M7 4h10v16l-5-3-5 3z",
   profile: "M12 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M6 19v-2a6 6 0 0 1 12 0v2",
   admin: "M12 3l7 3v5c0 4-3 7-7 10-4-3-7-6-7-10V6z M9 12l2 2 4-4"
@@ -77,11 +78,24 @@ function App() {
   const [flippedCards, setFlippedCards] = useState({});
   const [history, setHistory] = useState([]);
   const [bookmarks, setBookmarks] = useState([]);
+  const [savedQuizzes, setSavedQuizzes] = useState([]);
+  const [quizSearch, setQuizSearch] = useState("");
+  const [loadingQuizzes, setLoadingQuizzes] = useState(false);
   const [bookmarkPending, setBookmarkPending] = useState(false);
   const [review, setReview] = useState(null);
   const [profileForm, setProfileForm] = useState({ displayName: "", bio: "" });
   const [passwordForm, setPasswordForm] = useState({ currentPassword: "", newPassword: "" });
   const [adminUsers, setAdminUsers] = useState([]);
+  const [adminStats, setAdminStats] = useState(null);
+  const [adminSearch, setAdminSearch] = useState("");
+  const [adminLoading, setAdminLoading] = useState(false);
+  const [adminTab, setAdminTab] = useState("overview");
+  const [adminSets, setAdminSets] = useState([]);
+  const [adminComments, setAdminComments] = useState([]);
+  const [auditLogs, setAuditLogs] = useState([]);
+  const [contentSearch, setContentSearch] = useState("");
+  const [moderationFilter, setModerationFilter] = useState("all");
+  const [moderating, setModerating] = useState(false);
   const [studySets, setStudySets] = useState([]);
   const [searchTerm, setSearchTerm] = useState("");
   const [searchResults, setSearchResults] = useState([]);
@@ -139,13 +153,26 @@ function App() {
     setView(nextView);
     setError("");
     setMessage("");
-    if (nextView === "admin") {
-      api("/api/admin/users").then((data) => setAdminUsers(data.users)).catch((err) => setError(err.message));
-    }
+    if (nextView === "admin") refreshAdminDashboard();
     if (nextView === "sets") refreshSets();
     if (nextView === "bookmarks") refreshBookmarks();
+    if (nextView === "saved-quizzes") refreshSavedQuizzes();
   }
 
+
+  async function refreshSavedQuizzes() {
+    setSavedQuizzes([]);
+    setLoadingQuizzes(true);
+
+    try {
+      const data = await api("/api/quizzes");
+      setSavedQuizzes(data.quizzes);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoadingQuizzes(false);
+    }
+  }
 
   async function refreshBookmarks() {
     try {
@@ -403,6 +430,17 @@ function App() {
       setStudySets([]);
       setSelectedSet(null);
       setBookmarks([]);
+      setAdminStats(null);
+      setAdminUsers([]);
+      setAdminSearch("");
+      setAdminSets([]);
+      setAdminComments([]);
+      setAuditLogs([]);
+      setAdminTab("overview");
+      setContentSearch("");
+      setModerationFilter("all");
+      setSavedQuizzes([]);
+      setQuizSearch("");
       setView("quiz");
       setMessage("You have logged out.");
     } catch (err) {
@@ -611,6 +649,97 @@ function App() {
     }
   }
 
+  async function refreshAdminDashboard() {
+    setAdminLoading(true);
+    setError("");
+
+    try {
+      const [dashboard, accounts, sets, comments, audit] = await Promise.all([
+        api("/api/admin/dashboard"),
+        api("/api/admin/users"),
+        api("/api/admin/study-sets"),
+        api("/api/admin/comments"),
+        api("/api/admin/audit-logs")
+      ]);
+
+      setAdminSets(sets.sets);
+      setAdminComments(comments.comments);
+      setAuditLogs(audit.logs);
+
+      setAdminStats(dashboard.stats);
+      setAdminUsers(accounts.users);
+    } catch (err) {
+      setAdminStats(null);
+      setAdminUsers([]);
+      setAdminSets([]);
+      setAdminComments([]);
+      setAuditLogs([]);
+      setError(err.message);
+    } finally {
+      setAdminLoading(false);
+    }
+  }
+
+  function changeAdminTab(tab) {
+    setAdminTab(tab);
+    setContentSearch("");
+    setModerationFilter("all");
+    setError("");
+    setMessage("");
+  }
+
+  async function moderateStudySet(studySetId, status) {
+    setModerating(true);
+    setError("");
+    setMessage("");
+
+    try {
+      await api(`/api/admin/study-sets/${studySetId}`, {
+        method: "PATCH",
+        body: { status },
+        csrfToken
+      });
+
+      await refreshAdminDashboard();
+
+      setMessage(
+        status === "hidden"
+          ? "Study set hidden successfully."
+          : "Study set restored successfully."
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setModerating(false);
+    }
+  }
+
+  async function moderateAdminComment(studySetId, commentId, status) {
+    setModerating(true);
+    setError("");
+    setMessage("");
+
+    try {
+      await api(`/api/study-sets/${studySetId}/comments/${commentId}`, {
+        method: "PATCH",
+        body: { status },
+        csrfToken
+      });
+
+      await refreshAdminDashboard();
+
+      setMessage(
+        status === "hidden"
+          ? "Comment hidden successfully."
+          : "Comment restored successfully."
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setModerating(false);
+    }
+  }
+
   async function updateAdminUser(changedUser) {
     setError("");
     try {
@@ -619,8 +748,7 @@ function App() {
         body: { role: changedUser.role, accountStatus: changedUser.accountStatus },
         csrfToken,
       });
-      const data = await api("/api/admin/users");
-      setAdminUsers(data.users);
+      await refreshAdminDashboard();
       setMessage("User updated.");
     } catch (err) {
       setError(err.message);
@@ -1004,6 +1132,72 @@ function App() {
             </section>}
           </>}
 
+          {view === "saved-quizzes" && (
+            <section className="card">
+              <h1>Saved Quizzes</h1>
+              <p>Access and retake quizzes you have generated.</p>
+
+              <label>
+                Search quizzes
+                <input
+                  type="search"
+                  placeholder="Search by quiz title..."
+                  value={quizSearch}
+                  onChange={(event) => setQuizSearch(event.target.value)}
+                />
+              </label>
+
+              <p>{savedQuizzes.length} saved quizzes</p>
+
+              {loadingQuizzes ? (
+                <p>Loading quizzes...</p>
+              ) : savedQuizzes.length === 0 ? (
+                <div>
+                  <p>You have not generated any quizzes yet.</p>
+                  <button
+                    className="primary"
+                    onClick={() => showView("quiz")}
+                  >
+                    Go to Practice
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {savedQuizzes
+                    .filter((item) =>
+                      item.title.toLowerCase().includes(
+                        quizSearch.trim().toLowerCase()
+                      )
+                    )
+                    .map((item) => (
+                      <div className="set-row" key={item.quizId}>
+                        <div>
+                          <strong>{item.title}</strong>
+                          <p>
+                            {formats[item.questionType]} · {item.difficulty}
+                            {" · "}{item.questionCount} questions
+                          </p>
+                        </div>
+
+                        <button
+                          disabled={busy}
+                          onClick={() => openQuiz(item.quizId)}
+                        >
+                          Take quiz
+                        </button>
+                      </div>
+                    ))}
+
+                  {!savedQuizzes.some((item) =>
+                    item.title.toLowerCase().includes(
+                      quizSearch.trim().toLowerCase()
+                    )
+                  ) && <p>No matching quizzes found.</p>}
+                </>
+              )}
+            </section>
+          )}
+
           {view === "bookmarks" && (
             <section className="card">
               <h1>Saved Questions</h1>
@@ -1071,8 +1265,351 @@ function App() {
                   <label>New password<input type="password" value={passwordForm.newPassword} onChange={(event) => setPasswordForm({ ...passwordForm, newPassword: event.target.value })} minLength="8" required /></label>
                   <button>Change password</button></form></section></div>}
 
-              {view === "admin" && user.role === "admin" && <section className="card"><h1>User management</h1>
-                {adminUsers.map((account) => <div className="admin-row" key={account.userId}>
+              {view === "admin" && user.role === "admin" && (
+                <section className="card admin-navigation">
+                  <h1>Administration</h1>
+                  <p>Manage QuizLink users and public content.</p>
+
+                  <div className="admin-tabs">
+                    {[
+                      ["overview", "Overview"],
+                      ["users", "Users"],
+                      ["sets", "Study Sets"],
+                      ["comments", "Comments"],
+                      ["logs", "Audit Logs"]
+                    ].map(([key, label]) => (
+                      <button
+                        key={key}
+                        disabled={adminLoading || moderating}
+                        aria-pressed={adminTab === key}
+                        onClick={() => changeAdminTab(key)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {view === "admin" && user.role === "admin"
+                && adminTab === "overview" && (
+                <section className="card admin-dashboard">
+                  <div className="admin-dashboard-header">
+                    <div>
+                      <h1>Admin Dashboard</h1>
+                      <p>Monitor and manage QuizLink.</p>
+                    </div>
+                    <button
+                      className="quiet"
+                      disabled={adminLoading}
+                      onClick={refreshAdminDashboard}
+                    >
+                      Refresh
+                    </button>
+                  </div>
+
+                  {adminLoading ? (
+                    <p>Loading dashboard...</p>
+                  ) : adminStats ? (
+                    <div className="admin-stats-grid">
+                      {[
+                        ["Total users", adminStats.totalUsers],
+                        ["Active users", adminStats.activeUsers],
+                        ["Suspended users", adminStats.suspendedUsers],
+                        ["Administrators", adminStats.totalAdmins],
+                        ["Total quizzes", adminStats.totalQuizzes],
+                        ["Study sets", adminStats.totalStudySets],
+                        ["Public study sets", adminStats.publicStudySets],
+                        ["Private study sets", adminStats.privateStudySets],
+                        ["Hidden study sets", adminStats.hiddenStudySets],
+                        ["Completed attempts", adminStats.completedAttempts],
+                        ["Saved questions", adminStats.savedQuestions],
+                        ["Total comments", adminStats.totalComments],
+                        ["Hidden comments", adminStats.hiddenComments]
+                      ].map(([label, value]) => (
+                        <article className="admin-stat" key={label}>
+                          <span>{label}</span>
+                          <strong>{value.toLocaleString()}</strong>
+                        </article>
+                      ))}
+                    </div>
+                  ) : (
+                    <p>Dashboard statistics are unavailable.</p>
+                  )}
+                </section>
+              )}
+
+              {view === "admin" && user.role === "admin"
+                && adminTab === "sets" && (
+                <section className="card">
+                  <h2>Study Set Management</h2>
+                  <p>Review, hide and restore public study sets.</p>
+
+                  <div className="admin-filters">
+                    <label>
+                      Search study sets
+                      <input
+                        type="search"
+                        placeholder="Search by title or owner..."
+                        value={contentSearch}
+                        onChange={(event) =>
+                          setContentSearch(event.target.value)}
+                      />
+                    </label>
+
+                    <label>
+                      Moderation status
+                      <select
+                        value={moderationFilter}
+                        onChange={(event) =>
+                          setModerationFilter(event.target.value)}
+                      >
+                        <option value="all">All statuses</option>
+                        <option value="visible">Visible</option>
+                        <option value="hidden">Hidden</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  {adminLoading && <p>Loading study sets...</p>}
+
+                  {!adminLoading && adminSets.filter((set) =>
+                    `${set.title} ${set.ownerName}`
+                      .toLowerCase()
+                      .includes(contentSearch.trim().toLowerCase()) &&
+                    (moderationFilter === "all" ||
+                      set.moderationStatus === moderationFilter)
+                  ).map((set) => (
+                    <article
+                      className="moderation-card"
+                      key={set.studySetId}
+                    >
+                      <div className="moderation-heading">
+                        <div>
+                          <h3>{set.title}</h3>
+                          <p>Created by {set.ownerName}</p>
+                        </div>
+
+                        <span className={
+                          `moderation-badge ${set.moderationStatus}`
+                        }>
+                          {set.moderationStatus}
+                        </span>
+                      </div>
+
+                      <p>
+                        Visibility: {set.visibility}
+                        {" · "}{set.quizCount} quizzes
+                        {" · "}{set.cardCount} flashcards
+                        {" · "}{set.commentCount} comments
+                      </p>
+
+                      <div className="set-actions">
+                        <button
+                          disabled={moderating || adminLoading}
+                          onClick={() => moderateStudySet(
+                            set.studySetId,
+                            set.moderationStatus === "hidden"
+                              ? "visible"
+                              : "hidden"
+                          )}
+                        >
+                          {set.moderationStatus === "hidden"
+                            ? "Restore Study Set"
+                            : "Hide Study Set"}
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+
+                  {!adminLoading && !adminSets.some((set) =>
+                    `${set.title} ${set.ownerName}`
+                      .toLowerCase()
+                      .includes(contentSearch.trim().toLowerCase()) &&
+                    (moderationFilter === "all" ||
+                      set.moderationStatus === moderationFilter)
+                  ) && <p>No matching study sets found.</p>}
+                </section>
+              )}
+
+              {view === "admin" && user.role === "admin"
+                && adminTab === "comments" && (
+                <section className="card">
+                  <h2>Comment Moderation</h2>
+                  <p>Manage comments from public study sets.</p>
+
+                  <div className="admin-filters">
+                    <label>
+                      Search comments
+                      <input
+                        type="search"
+                        placeholder="Search content, author or study set..."
+                        value={contentSearch}
+                        onChange={(event) =>
+                          setContentSearch(event.target.value)}
+                      />
+                    </label>
+
+                    <label>
+                      Moderation status
+                      <select
+                        value={moderationFilter}
+                        onChange={(event) =>
+                          setModerationFilter(event.target.value)}
+                      >
+                        <option value="all">All statuses</option>
+                        <option value="visible">Visible</option>
+                        <option value="hidden">Hidden</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  {adminLoading && <p>Loading comments...</p>}
+
+                  {!adminLoading && adminComments.filter((comment) =>
+                    `${comment.body} ${comment.authorName} ${comment.studySetTitle}`
+                      .toLowerCase()
+                      .includes(contentSearch.trim().toLowerCase()) &&
+                    (moderationFilter === "all" ||
+                      comment.status === moderationFilter)
+                  ).map((comment) => (
+                    <article
+                      className="moderation-card"
+                      key={comment.commentId}
+                    >
+                      <div className="moderation-heading">
+                        <div>
+                          <h3>{comment.authorName}</h3>
+                          <p>Study set: {comment.studySetTitle}</p>
+                        </div>
+
+                        <span className={
+                          `moderation-badge ${comment.status}`
+                        }>
+                          {comment.status}
+                        </span>
+                      </div>
+
+                      <p className="moderation-body">{comment.body}</p>
+                      <p>{comment.createdAt}</p>
+
+                      <div className="set-actions">
+                        <button
+                          disabled={moderating || adminLoading}
+                          onClick={() => moderateAdminComment(
+                            comment.studySetId,
+                            comment.commentId,
+                            comment.status === "hidden"
+                              ? "visible"
+                              : "hidden"
+                          )}
+                        >
+                          {comment.status === "hidden"
+                            ? "Restore Comment"
+                            : "Hide Comment"}
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+
+                  {!adminLoading && !adminComments.some((comment) =>
+                    `${comment.body} ${comment.authorName} ${comment.studySetTitle}`
+                      .toLowerCase()
+                      .includes(contentSearch.trim().toLowerCase()) &&
+                    (moderationFilter === "all" ||
+                      comment.status === moderationFilter)
+                  ) && <p>No matching comments found.</p>}
+                </section>
+              )}
+
+              {view === "admin" && user.role === "admin"
+                && adminTab === "logs" && (
+                <section className="card">
+                  <h2>Administrative Audit Logs</h2>
+                  <p>Review administrative actions and account changes.</p>
+
+                  <label>
+                    Search audit logs
+                    <input
+                      type="search"
+                      placeholder="Search by administrator or action..."
+                      value={contentSearch}
+                      onChange={(event) =>
+                        setContentSearch(event.target.value)}
+                    />
+                  </label>
+
+                  <p>Showing up to 500 recent administrative actions.</p>
+
+                  {adminLoading && <p>Loading audit logs...</p>}
+
+                  {!adminLoading && auditLogs.filter((log) =>
+                    `${log.adminName} ${log.action} ${log.targetType} ${log.targetId}`
+                      .toLowerCase()
+                      .includes(contentSearch.trim().toLowerCase())
+                  ).map((log) => (
+                    <article className="moderation-card" key={log.auditId}>
+                      <div className="moderation-heading">
+                        <div>
+                          <h3>
+                            {log.action.replace(/_/g, " ")}
+                          </h3>
+                          <p>Administrator: {log.adminName}</p>
+                        </div>
+                        <span className="audit-date">
+                          {log.createdAt} UTC
+                        </span>
+                      </div>
+
+                      <p>
+                        Target: {log.targetType.replace(/_/g, " ")}
+                        {" #"}{log.targetId}
+                      </p>
+
+                      <div className="audit-values">
+                        <div>
+                          <strong>Previous value</strong>
+                          <pre>{JSON.stringify(
+                            JSON.parse(log.previousValue), null, 2
+                          )}</pre>
+                        </div>
+                        <div>
+                          <strong>New value</strong>
+                          <pre>{JSON.stringify(
+                            JSON.parse(log.newValue), null, 2
+                          )}</pre>
+                        </div>
+                      </div>
+                    </article>
+                  ))}
+
+                  {!adminLoading && !auditLogs.some((log) =>
+                    `${log.adminName} ${log.action} ${log.targetType} ${log.targetId}`
+                      .toLowerCase()
+                      .includes(contentSearch.trim().toLowerCase())
+                  ) && <p>No matching administrative actions found.</p>}
+                </section>
+              )}
+
+              {view === "admin" && user.role === "admin"
+                && adminTab === "users" && <section className="card">
+                <h2>User Management</h2>
+                <p>Manage user roles and account access.</p>
+
+                <label>
+                  Search users
+                  <input
+                    type="search"
+                    placeholder="Search by name or email..."
+                    value={adminSearch}
+                    onChange={(event) => setAdminSearch(event.target.value)}
+                  />
+                </label>
+                {adminUsers.filter((account) =>
+                  `${account.displayName} ${account.email}`
+                    .toLowerCase()
+                    .includes(adminSearch.trim().toLowerCase())
+                ).map((account) => <div className="admin-row" key={account.userId}>
                   <div><strong>{account.displayName}</strong><p>{account.email}</p></div>
                   <select aria-label={`Role for ${account.email}`} value={account.role} onChange={(event) => setAdminUsers(adminUsers.map((item) => item.userId === account.userId ? { ...item, role: event.target.value } : item))}>
                     <option value="student">Student</option><option value="admin">Admin</option></select>

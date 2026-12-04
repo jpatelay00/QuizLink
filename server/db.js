@@ -19,6 +19,16 @@ export function openDatabase(path = process.env.QUIZLINK_DB || defaultPath) {
     const migrateAnswers = answerColumns.length > 0 && !answerColumns.some(({ name }) => name === "quiz_id");
     if (migrateAnswers) database.exec("ALTER TABLE attempt_answers RENAME TO legacy_attempt_answers;");
     database.exec(readFileSync(join(here, "schema.sql"), "utf8"));
+    const setColumns = database.prepare("PRAGMA table_info(study_sets)").all();
+
+    if (!setColumns.some(({ name }) => name === "moderation_status")) {
+      database.exec(`
+        ALTER TABLE study_sets
+        ADD COLUMN moderation_status TEXT NOT NULL DEFAULT 'visible'
+        CHECK (moderation_status IN ('visible', 'hidden'))
+      `);
+    }
+
     const fileColumns = database.prepare("PRAGMA table_info(study_files)").all();
     if (!fileColumns.some(({ name }) => name === "file_size")) {
       database.exec(`ALTER TABLE study_files ADD COLUMN file_size INTEGER
